@@ -1,7 +1,7 @@
 # CareerPulse AI — Smart Resume Screener & Job Match Engine
 
 ## Live Demo
-- **Web App:** https://resume-screener-ver1.vercel.app
+- **Web App:** https://career-pulse-ver1.vercel.app
 
 ![Python](https://img.shields.io/badge/Python-3.10-blue)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Latest-green)
