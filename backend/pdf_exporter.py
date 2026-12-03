@@ -1,12 +1,13 @@
 import io
 import re
+from xml.sax.saxutils import escape as xml_escape
 from reportlab.lib.pagesizes import letter
 from reportlab.lib import colors
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
 def clean_pdf_text(text: str) -> str:
-    """Strip or map emojis and unprintable characters that cause black tofu boxes in standard fonts."""
+    """Strip or map emojis and unprintable characters, then XML-escape for ReportLab Paragraphs."""
     if not text:
         return ""
     if not isinstance(text, str):
@@ -29,7 +30,7 @@ def clean_pdf_text(text: str) -> str:
     text = re.sub(r'[\U00010000-\U0010ffff]', '', text)
     text = re.sub(r'[\u2600-\u27bf\u2300-\u23ff]', '', text)
     text = re.sub(r'[ \t]+', ' ', text).strip()
-    return text
+    return xml_escape(text)
 
 def generate_pdf_report(analysis_data: dict, candidate_name: str = "Candidate", job_title: str = "Target Position") -> bytes:
     """
@@ -123,6 +124,7 @@ def generate_pdf_report(analysis_data: dict, candidate_name: str = "Candidate", 
     req_coverage = match_res.get("requirement_coverage", 0)
 
     # 2. Executive Scorecard Table
+    ats_rating = clean_pdf_text(ats_res.get('rating', 'Standard'))
     scorecard_data = [
         [
             Paragraph("<b>Overall Match Fit</b>", body_style),
@@ -132,7 +134,7 @@ def generate_pdf_report(analysis_data: dict, candidate_name: str = "Candidate", 
         ],
         [
             Paragraph(f"<font size=16 color='{c_primary.hexval()}'><b>{final_score}%</b></font><br/>{verdict}", body_style),
-            Paragraph(f"<font size=16 color='{c_success.hexval()}'><b>{ats_score}%</b></font><br/>{ats_res.get('rating', 'Standard')}", body_style),
+            Paragraph(f"<font size=16 color='{c_success.hexval()}'><b>{ats_score}%</b></font><br/>{ats_rating}", body_style),
             Paragraph(f"<font size=16 color='{c_secondary.hexval()}'><b>{req_coverage}%</b></font><br/>Requirement met", body_style),
             Paragraph(f"<font size=16 color='{c_dark.hexval()}'><b>{tfidf_score}%</b></font><br/>TF-IDF similarity", body_style),
         ]
@@ -151,10 +153,10 @@ def generate_pdf_report(analysis_data: dict, candidate_name: str = "Candidate", 
 
     # 3. Candidate Summary & Contact Details
     story.append(Paragraph("Candidate Profile Summary", section_heading))
-    email = resume_info.get("email") or "Not provided"
-    phone = resume_info.get("phone") or "Not provided"
-    seniority = resume_info.get("seniority") or "Not specified"
-    edu = ", ".join(resume_info.get("education", [])) if resume_info.get("education") else "None detected"
+    email = clean_pdf_text(resume_info.get("email") or "Not provided")
+    phone = clean_pdf_text(resume_info.get("phone") or "Not provided")
+    seniority = clean_pdf_text(resume_info.get("seniority") or "Not specified")
+    edu = clean_pdf_text(", ".join(resume_info.get("education", [])) if resume_info.get("education") else "None detected")
     
     cand_summary = f"""
     <b>Email:</b> {email} &nbsp;&nbsp;|&nbsp;&nbsp; <b>Phone:</b> {phone} &nbsp;&nbsp;|&nbsp;&nbsp; <b>Seniority:</b> {seniority}<br/>
@@ -168,8 +170,8 @@ def generate_pdf_report(analysis_data: dict, candidate_name: str = "Candidate", 
     matching_skills = match_res.get("matching_skills", [])
     missing_skills = match_res.get("missing_skills", [])
 
-    match_str = ", ".join([s.title() for s in matching_skills]) if matching_skills else "None directly matched"
-    miss_str = ", ".join([s.title() for s in missing_skills]) if missing_skills else "None! Candidate meets all requirements."
+    match_str = clean_pdf_text(", ".join([str(s).title() for s in matching_skills])) if matching_skills else "None directly matched"
+    miss_str = clean_pdf_text(", ".join([str(s).title() for s in missing_skills])) if missing_skills else "None! Candidate meets all requirements."
 
     skills_table_data = [
         [
@@ -198,7 +200,7 @@ def generate_pdf_report(analysis_data: dict, candidate_name: str = "Candidate", 
     doc_integrity = analysis_data.get("document_integrity", {})
     if doc_integrity:
         story.append(Paragraph("Document Integrity & Consistency", section_heading))
-        integ_status = doc_integrity.get("status_label", "Normal")
+        integ_status = clean_pdf_text(doc_integrity.get("status_label", "Normal"))
         integ_score = doc_integrity.get("integrity_score", doc_integrity.get("score", 100))
         findings = doc_integrity.get("findings", [])
         

@@ -6,7 +6,7 @@ Reuses the token-preserving text cleaner and returns unified schema compatible w
 import os
 import re
 import docx
-from pdf_parser import clean_text
+from pdf_parser import clean_text, STANDARD_ATS_FONTS
 
 def extract_text_from_docx(docx_path: str) -> dict:
     """
@@ -58,6 +58,19 @@ def extract_text_from_docx(docx_path: str) -> dict:
         except Exception:
             pass
 
+    # 4. Embedded inline shapes / images count
+    try:
+        total_images = len(doc.inline_shapes)
+    except Exception:
+        total_images = 0
+
+    # 5. Identify non-standard fonts
+    non_standard_fonts = []
+    for f in fonts_detected:
+        f_clean = re.sub(r'[^a-zA-Z]', '', f.lower())
+        if f_clean and not any(std in f_clean for std in STANDARD_ATS_FONTS):
+            non_standard_fonts.append(f)
+
     full_text = "\n".join(text_parts).strip()
     words = len(full_text.split())
     # Estimate pages based on standard word density (~350 words per page)
@@ -66,9 +79,9 @@ def extract_text_from_docx(docx_path: str) -> dict:
     return {
         "text": full_text,
         "page_count": estimated_pages,
-        "total_images": 0,
+        "total_images": total_images,
         "fonts": list(fonts_detected),
-        "non_standard_fonts": [],
+        "non_standard_fonts": non_standard_fonts,
         "tables_count": tables_count,
         "has_multicol_layout": False,
         "file_size_bytes": file_size

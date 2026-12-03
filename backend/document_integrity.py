@@ -133,25 +133,46 @@ def calculate_text_coverage(base_text: str, comparison_text: str) -> float:
     overlap = base_words.intersection(comp_words)
     return len(overlap) / len(base_words)
 
+def _is_near_white_srgb(color_int: int) -> bool:
+    """Return True if an sRGB integer color is pure white or near-white (#F8F8F8 - #FFFFFF)."""
+    if not isinstance(color_int, int) or color_int < 0:
+        return False
+    r = (color_int >> 16) & 0xFF
+    g = (color_int >> 8) & 0xFF
+    b = color_int & 0xFF
+    return r >= 248 and g >= 248 and b >= 248
+
+
+def _is_near_white_hex(hex_str: str) -> bool:
+    """Return True if a DOCX hex color value represents white or near-white."""
+    val = (hex_str or "").strip().lstrip("#").upper()
+    if val == "FFF":
+        return True
+    if len(val) == 6:
+        try:
+            r, g, b = int(val[0:2], 16), int(val[2:4], 16), int(val[4:6], 16)
+            return r >= 248 and g >= 248 and b >= 248
+        except ValueError:
+            return False
+    return False
+
+
 # --- PDF Document Integrity Inspector ---
 
 def inspect_pdf_integrity(pdf_path: str) -> Dict[str, Any]:
     """
     Inspect PDF document structure for:
-    - Invisible / white-on-white text (color 0xFFFFFF or matching background)
-    - Microscopic / zero-point text (<2pt)
-    - Off-page / out-of-bounds text (positioned outside page crop/mediabox)
-    - Overlapping / duplicated text
-    - Hidden annotations
+    - Invisible / white-on-white or near-white text
+    - Microscopic / zero-point text (<=2.5pt)
+    - Off-page / out-of-bounds text (positioned outside visible page rect)
+    - Embedded annotations
     """
     findings = []
     deductions = []
-    
-    hidden_count = 0
+
     microscopic_count = 0
     white_text_count = 0
     off_page_count = 0
-    duplicate_count = 0
 
     try:
         doc = fitz.open(pdf_path)
@@ -162,12 +183,10 @@ def inspect_pdf_integrity(pdf_path: str) -> Dict[str, Any]:
             width = rect.width
             height = rect.height
 
-            # Extract structured text spans with coordinates, font sizes, and colors
             blocks = page.get_text("dict", flags=fitz.TEXTFLAGS_SEARCH)["blocks"]
-            seen_spans = {}
 
             for b in blocks:
-                if b.get("type") != 0:  # 0 is text block
+                if b.get("type") != 0:
                     continue
                 for line in b.get("lines", []):
                     for span in line.get("spans", []):
@@ -176,10 +195,10 @@ def inspect_pdf_integrity(pdf_path: str) -> Dict[str, Any]:
                             continue
 
                         font_size = span.get("size", 10.0)
-                        color = span.get("color", 0)  # integer sRGB
-                        bbox = span.get("bbox", (0, 0, 0, 0))  # x0, y0, x1, y1
-                        
-                        # 1. Microscopic / zero-point text (<2.5pt)
+                        color = span.get("color", 0)
+                        bbox = span.get("bbox", (0, 0, 0, 0))
+
+                        # 1. Microscopic / zero-point text (<=2.5pt)
                         if 0.0 < font_size <= 2.5 and len(text) > 2:
                             microscopic_count += 1
                             findings.append({
@@ -191,21 +210,19 @@ def inspect_pdf_integrity(pdf_path: str) -> Dict[str, Any]:
                                 "why_it_matters": "Extremely small text is typically invisible to human readers but may be processed by automated keyword parsers."
                             })
 
-                        # 2. White-on-white text (Color 16777215 is 0xFFFFFF)
-                        # Only flag if text is substantial (not a single space or punctuation)
-                        if color == 16777215 and len(text) > 2:
+                        # 2. White or near-white text (#F8F8F8 - #FFFFFF)
+                        if _is_near_white_srgb(color) and len(text) > 2:
                             white_text_count += 1
                             findings.append({
                                 "type": "inconspicuous_color",
                                 "severity": "high",
                                 "location": f"Page {page_num}",
                                 "text_preview": text[:50] + ("..." if len(text) > 50 else ""),
-                                "reason": "Text is formatted with pure white font color (#FFFFFF) on the page.",
+                                "reason": "Text is formatted with white or near-white font color on the page.",
                                 "why_it_matters": "Text with font colors matching a light background is visually concealed while remaining readable to parsers."
                             })
 
                         # 3. Off-page / Out-of-bounds text
-                        # Bounding box outside the visible page rect
                         x0, y0, x1, y1 = bbox
                         if (x1 < -5 or y1 < -5 or x0 > (width + 5) or y0 > (height + 5)) and len(text) > 2:
                             off_page_count += 1
@@ -218,14 +235,7 @@ def inspect_pdf_integrity(pdf_path: str) -> Dict[str, Any]:
                                 "why_it_matters": "Content positioned outside standard page margins cannot be viewed by recruiters on screen or in print."
                             })
 
-                        # 4. Overlapping / Duplicated Text Spans
-                        rounded_bbox = (round(x0, 0), round(y0, 0))
-                        if rounded_bbox in seen_spans and seen_spans[rounded_bbox] == text and len(text) > 3:
-                            duplicate_count += 1
-                        else:
-                            seen_spans[rounded_bbox] = text
-
-            # 5. Annotations Inspection
+            # 4. Annotations Inspection
             try:
                 annots = page.annots()
                 if annots:
@@ -248,14 +258,20 @@ def inspect_pdf_integrity(pdf_path: str) -> Dict[str, Any]:
     except Exception as e:
         return {
             "status": "normal",
+            "status_label": "Verification Unavailable",
+            "classification": "NORMAL",
             "score": 100,
+            "confidence": 0.5,
             "findings": [],
             "deductions": [],
-            "checks": {"hidden_text": "pass", "document_structure": "pass"},
+            "checks": {
+                "hidden_text": {"status": "pass", "count": 0},
+                "text_legibility": {"status": "pass", "count": 0},
+                "document_structure": {"status": "pass", "off_page_count": 0},
+            },
             "error": str(e)
         }
 
-    # Score calculation & deduction logic
     score = 100
     if microscopic_count > 0:
         penalty = min(30, microscopic_count * 15)
@@ -273,8 +289,7 @@ def inspect_pdf_integrity(pdf_path: str) -> Dict[str, Any]:
         deductions.append({"factor": f"Off-page / out-of-bounds text ({off_page_count} element(s))", "impact": -penalty})
 
     final_score = max(20, min(100, score))
-    
-    # Classification status
+
     if final_score >= 85 and len(findings) == 0:
         status_code = "normal"
         status_label = "Normal"
@@ -292,30 +307,121 @@ def inspect_pdf_integrity(pdf_path: str) -> Dict[str, Any]:
         status_label = "Normal"
         classification = "NORMAL"
 
+    legibility_issues = microscopic_count + white_text_count
     return {
         "status": status_code,
         "status_label": status_label,
         "classification": classification,
         "score": final_score,
+        "confidence": 0.95,
         "findings": findings[:15],
         "deductions": deductions,
         "checks": {
-            "hidden_text": {"status": "warning" if (microscopic_count + white_text_count) > 0 else "pass", "count": microscopic_count + white_text_count},
-            "visual_parser_match": {"status": "pass", "confidence": 0.98},
+            "hidden_text": {"status": "warning" if legibility_issues > 0 else "pass", "count": legibility_issues},
+            "text_legibility": {"status": "warning" if legibility_issues > 0 else "pass", "count": legibility_issues},
+            "visual_parser_match": {"status": "pass", "confidence": 0.95, "note": "Span-level geometry and style audit"},
             "document_structure": {"status": "warning" if off_page_count > 0 else "pass", "off_page_count": off_page_count}
         }
     }
+
+
+def _inspect_docx_xml_part(xml_bytes: bytes, location_prefix: str, findings: List[Dict[str, Any]]) -> Tuple[int, int, int, int]:
+    """Inspect a DOCX XML part (document, header, or footer) for hidden/microscopic/white text and textboxes."""
+    hidden_count = 0
+    microscopic_count = 0
+    white_text_count = 0
+    textbox_count = 0
+
+    root = ET.fromstring(xml_bytes)
+
+    for p_idx, p in enumerate(root.iter(f"{{{W_NS}}}p")):
+        p_loc = f"{location_prefix}Paragraph {p_idx + 1}"
+
+        for r in p.iter(f"{{{W_NS}}}r"):
+            rPr = r.find(f"{{{W_NS}}}rPr")
+            texts = [t.text for t in r.iter(f"{{{W_NS}}}t") if t.text]
+            run_text = "".join(texts).strip()
+            if not run_text or rPr is None:
+                continue
+
+            vanish = rPr.find(f"{{{W_NS}}}vanish")
+            hidden = rPr.find(f"{{{W_NS}}}hidden")
+            is_hidden = False
+            if vanish is not None:
+                val = vanish.attrib.get(f"{{{W_NS}}}val", "true")
+                is_hidden = val.lower() not in ("0", "false", "off")
+            elif hidden is not None:
+                val = hidden.attrib.get(f"{{{W_NS}}}val", "true")
+                is_hidden = val.lower() not in ("0", "false", "off")
+
+            if is_hidden:
+                hidden_count += 1
+                findings.append({
+                    "type": "hidden_text",
+                    "severity": "high",
+                    "location": p_loc,
+                    "text_preview": run_text[:50] + ("..." if len(run_text) > 50 else ""),
+                    "reason": "Text is formatted with the Word 'hidden/vanish' property in document XML.",
+                    "why_it_matters": "Hidden text in Word documents is not visible in standard print/view modes but is extracted by automated resume parsers."
+                })
+
+            sz = rPr.find(f"{{{W_NS}}}sz")
+            if sz is not None:
+                try:
+                    val = int(sz.attrib.get(f"{{{W_NS}}}val", "24"))
+                    if val <= 4:
+                        microscopic_count += 1
+                        findings.append({
+                            "type": "microscopic_text",
+                            "severity": "high",
+                            "location": p_loc,
+                            "text_preview": run_text[:50] + ("..." if len(run_text) > 50 else ""),
+                            "reason": f"Text formatted with tiny font size ({val/2}pt).",
+                            "why_it_matters": "Font sizes under 2pt are practically invisible to human reviewers and often indicate keyword insertion."
+                        })
+                except (ValueError, TypeError):
+                    pass
+
+            color_elem = rPr.find(f"{{{W_NS}}}color")
+            if color_elem is not None:
+                color_val = color_elem.attrib.get(f"{{{W_NS}}}val", "")
+                if _is_near_white_hex(color_val):
+                    white_text_count += 1
+                    findings.append({
+                        "type": "inconspicuous_color",
+                        "severity": "high",
+                        "location": p_loc,
+                        "text_preview": run_text[:50] + ("..." if len(run_text) > 50 else ""),
+                        "reason": "Text is formatted with white or near-white font color.",
+                        "why_it_matters": "White text on standard white pages is visually imperceptible to human readers."
+                    })
+
+    for tb in root.iter(f"{{{W_NS}}}txbxContent"):
+        tb_texts = [t.text for t in tb.iter(f"{{{W_NS}}}t") if t.text]
+        tb_content = " ".join(tb_texts).strip()
+        if tb_content and len(tb_content) > 10:
+            textbox_count += 1
+            findings.append({
+                "type": "textbox_content",
+                "severity": "low",
+                "location": f"{location_prefix}Drawing / Text Box",
+                "text_preview": tb_content[:50] + "...",
+                "reason": "Content is placed inside a floating text box or drawing shape.",
+                "why_it_matters": "Some ATS parsers read only standard body paragraphs and skip floating text boxes."
+            })
+
+    return hidden_count, microscopic_count, white_text_count, textbox_count
+
 
 # --- Word (.docx) Document Integrity Inspector ---
 
 def inspect_docx_integrity(docx_path: str) -> Dict[str, Any]:
     """
-    Inspect DOCX (Word) document structure:
+    Inspect DOCX (Word) document structure across body, headers, footers, and comments:
     - Hidden text runs (`<w:vanish/>`, `<w:hidden/>`)
     - Microscopic font sizes (sz <= 4 in half-points, i.e. <= 2pt)
-    - Inconspicuous text colors (e.g. `w:color w:val="FFFFFF"`)
+    - Inconspicuous text colors (white / near-white)
     - Drawing / Shape / Textbox content (`<w:txbxContent>`)
-    - Headers and footers vs main document body
     - Comments and annotations
     """
     findings = []
@@ -325,7 +431,6 @@ def inspect_docx_integrity(docx_path: str) -> Dict[str, Any]:
     microscopic_count = 0
     white_text_count = 0
     textbox_count = 0
-    comment_count = 0
 
     if not zipfile.is_zipfile(docx_path):
         return {
@@ -333,105 +438,34 @@ def inspect_docx_integrity(docx_path: str) -> Dict[str, Any]:
             "status_label": "Normal",
             "classification": "NORMAL",
             "score": 100,
+            "confidence": 0.9,
             "findings": [],
             "deductions": [],
-            "checks": {"hidden_text": {"status": "pass", "count": 0}}
+            "checks": {
+                "hidden_text": {"status": "pass", "count": 0},
+                "text_legibility": {"status": "pass", "count": 0},
+            }
         }
 
     try:
         with zipfile.ZipFile(docx_path, 'r') as z:
             file_names = z.namelist()
 
-            # 1. Inspect main document XML: word/document.xml
+            # 1. Inspect main document, headers, and footers XML
+            xml_parts = []
             if "word/document.xml" in file_names:
-                doc_xml = z.read("word/document.xml")
-                root = ET.fromstring(doc_xml)
+                xml_parts.append(("word/document.xml", ""))
+            for name in sorted(file_names):
+                if re.match(r'^word/(header|footer)\d*\.xml$', name):
+                    label = "Header " if "header" in name else "Footer "
+                    xml_parts.append((name, label))
 
-                # Iterate through all paragraphs and runs
-                for p_idx, p in enumerate(root.iter(f"{{{W_NS}}}p")):
-                    p_loc = f"Paragraph {p_idx + 1}"
-
-                    for r in p.iter(f"{{{W_NS}}}r"):
-                        rPr = r.find(f"{{{W_NS}}}rPr")
-                        
-                        # Extract run text
-                        texts = [t.text for t in r.iter(f"{{{W_NS}}}t") if t.text]
-                        run_text = "".join(texts).strip()
-                        if not run_text:
-                            continue
-
-                        if rPr is not None:
-                            # A. Check for Word hidden text (<w:vanish/> or <w:hidden/>)
-                            vanish = rPr.find(f"{{{W_NS}}}vanish")
-                            hidden = rPr.find(f"{{{W_NS}}}hidden")
-                            
-                            is_hidden = False
-                            if vanish is not None:
-                                val = vanish.attrib.get(f"{{{W_NS}}}val", "true")
-                                is_hidden = val.lower() not in ("0", "false", "off")
-                            elif hidden is not None:
-                                val = hidden.attrib.get(f"{{{W_NS}}}val", "true")
-                                is_hidden = val.lower() not in ("0", "false", "off")
-
-                            if is_hidden:
-                                hidden_count += 1
-                                findings.append({
-                                    "type": "hidden_text",
-                                    "severity": "high",
-                                    "location": p_loc,
-                                    "text_preview": run_text[:50] + ("..." if len(run_text) > 50 else ""),
-                                    "reason": "Text is formatted with the Word 'hidden/vanish' property in document XML.",
-                                    "why_it_matters": "Hidden text in Word documents is not visible in standard print/view modes but is extracted by automated resume parsers."
-                                })
-
-                            # B. Check for microscopic font size (<w:sz w:val="4"/> means 2pt font)
-                            sz = rPr.find(f"{{{W_NS}}}sz")
-                            if sz is not None:
-                                try:
-                                    val = int(sz.attrib.get(f"{{{W_NS}}}val", "24"))
-                                    # Val is in half-points. <= 4 means <= 2pt
-                                    if val <= 4:
-                                        microscopic_count += 1
-                                        findings.append({
-                                            "type": "microscopic_text",
-                                            "severity": "high",
-                                            "location": p_loc,
-                                            "text_preview": run_text[:50] + ("..." if len(run_text) > 50 else ""),
-                                            "reason": f"Text formatted with tiny font size ({val/2}pt).",
-                                            "why_it_matters": "Font sizes under 2pt are practically invisible to human reviewers and often indicate keyword insertion."
-                                        })
-                                except (ValueError, TypeError):
-                                    pass
-
-                            # C. Check for white / background-matching color (<w:color w:val="FFFFFF"/>)
-                            color_elem = rPr.find(f"{{{W_NS}}}color")
-                            if color_elem is not None:
-                                color_val = color_elem.attrib.get(f"{{{W_NS}}}val", "").upper()
-                                if color_val in ("FFFFFF", "FFF"):
-                                    white_text_count += 1
-                                    findings.append({
-                                        "type": "inconspicuous_color",
-                                        "severity": "high",
-                                        "location": p_loc,
-                                        "text_preview": run_text[:50] + ("..." if len(run_text) > 50 else ""),
-                                        "reason": "Text is formatted with white font color (#FFFFFF).",
-                                        "why_it_matters": "White text on standard white pages is visually imperceptible to human readers."
-                                    })
-
-                # D. Text inside drawing/shape textboxes (<w:txbxContent>)
-                for tb in root.iter(f"{{{W_NS}}}txbxContent"):
-                    tb_texts = [t.text for t in tb.iter(f"{{{W_NS}}}t") if t.text]
-                    tb_content = " ".join(tb_texts).strip()
-                    if tb_content and len(tb_content) > 10:
-                        textbox_count += 1
-                        findings.append({
-                            "type": "textbox_content",
-                            "severity": "low",
-                            "location": "Drawing / Text Box",
-                            "text_preview": tb_content[:50] + "...",
-                            "reason": "Content is placed inside a floating text box or drawing shape.",
-                            "why_it_matters": "Some ATS parsers read only standard body paragraphs and skip floating text boxes."
-                        })
+            for part_name, prefix in xml_parts:
+                h, m, w, tb = _inspect_docx_xml_part(z.read(part_name), prefix, findings)
+                hidden_count += h
+                microscopic_count += m
+                white_text_count += w
+                textbox_count += tb
 
             # 2. Inspect comments: word/comments.xml
             if "word/comments.xml" in file_names:
@@ -441,7 +475,6 @@ def inspect_docx_integrity(docx_path: str) -> Dict[str, Any]:
                     c_texts = [t.text for t in c.iter(f"{{{W_NS}}}t") if t.text]
                     c_str = " ".join(c_texts).strip()
                     if c_str and len(c_str) > 5:
-                        comment_count += 1
                         findings.append({
                             "type": "document_comment",
                             "severity": "low",
@@ -457,13 +490,16 @@ def inspect_docx_integrity(docx_path: str) -> Dict[str, Any]:
             "status_label": "Normal",
             "classification": "NORMAL",
             "score": 100,
+            "confidence": 0.5,
             "findings": [],
             "deductions": [],
-            "checks": {"hidden_text": "pass"},
+            "checks": {
+                "hidden_text": {"status": "pass", "count": 0},
+                "text_legibility": {"status": "pass", "count": 0},
+            },
             "error": str(e)
         }
 
-    # Deterministic scoring
     score = 100
     if hidden_count > 0:
         penalty = min(30, hidden_count * 15)
@@ -504,16 +540,20 @@ def inspect_docx_integrity(docx_path: str) -> Dict[str, Any]:
         status_label = "Normal"
         classification = "NORMAL"
 
+    legibility_issues = microscopic_count + white_text_count
+    total_hidden = hidden_count + legibility_issues
     return {
         "status": status_code,
         "status_label": status_label,
         "classification": classification,
         "score": final_score,
+        "confidence": 0.96,
         "findings": findings[:15],
         "deductions": deductions,
         "checks": {
-            "hidden_text": {"status": "warning" if (hidden_count + white_text_count + microscopic_count) > 0 else "pass", "count": hidden_count + white_text_count + microscopic_count},
-            "visual_parser_match": {"status": "pass", "confidence": 0.96},
+            "hidden_text": {"status": "warning" if total_hidden > 0 else "pass", "count": total_hidden},
+            "text_legibility": {"status": "warning" if legibility_issues > 0 else "pass", "count": legibility_issues},
+            "visual_parser_match": {"status": "pass", "confidence": 0.96, "note": "XML run & visibility audit"},
             "document_structure": {"status": "warning" if textbox_count > 2 else "pass", "textbox_count": textbox_count}
         }
     }
@@ -553,8 +593,9 @@ def evaluate_document_integrity(file_path: str) -> Dict[str, Any]:
                 "checks": {"hidden_text": {"status": "pass"}}
             }
 
-    # Ensure both score and integrity_score, and both deductions and score_deductions are populated
+    # Ensure both score and integrity_score, confidence, and score_deductions are populated
     res["integrity_score"] = res.get("score", 100)
+    res.setdefault("confidence", res.get("checks", {}).get("visual_parser_match", {}).get("confidence", 0.95))
     res["score_deductions"] = [
         {"factor": d.get("factor", ""), "deduction": abs(d.get("impact", 0))}
         for d in res.get("deductions", [])

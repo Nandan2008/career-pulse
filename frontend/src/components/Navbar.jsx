@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react"
-import { Sparkles, RefreshCw, Layers, ShieldCheck, Users, Menu, X, ArrowUpRight } from "lucide-react"
+import { useEffect, useState } from "react"
+import { Sparkles, RefreshCw, ShieldCheck, Menu, X } from "lucide-react"
 import axios from "axios"
 
 export default function Navbar({
@@ -9,11 +9,11 @@ export default function Navbar({
   setMode,
   activeTab = "skills",
   setActiveTab,
-  hasResult = false,
-  hasBatchResult = false
+  hasResult = false
 }) {
   const [backendStatus, setBackendStatus] = useState("checking") // "online", "offline", "checking"
   const [aiEngine, setAiEngine] = useState("")
+  const [ocrReady, setOcrReady] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   useEffect(() => {
@@ -22,14 +22,15 @@ export default function Navbar({
         const res = await axios.get(`${apiBaseUrl}/health`, { timeout: 3000 })
         if (res.data && res.data.status === "healthy") {
           setBackendStatus("online")
-          if (res.data.ai_provider_display) {
-            setAiEngine(res.data.ai_provider_display)
-          }
+          setAiEngine(res.data.ai_provider_display || "")
+          setOcrReady(Boolean(res.data.open_ocr_ready || res.data.ai_available))
         } else {
           setBackendStatus("offline")
+          setOcrReady(false)
         }
-      } catch (e) {
+      } catch {
         setBackendStatus("offline")
+        setOcrReady(false)
       }
     }
 
@@ -76,7 +77,7 @@ export default function Navbar({
             <button
               onClick={() => handleNav("single", "skills")}
               className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                mode === "single" && activeTab !== "integrity" && activeTab !== "ai_coach"
+                mode === "single" && activeTab !== "integrity" && activeTab !== "coach"
                   ? "text-white bg-indigo-600/90 shadow-sm shadow-indigo-600/30"
                   : "text-slate-400 hover:text-white hover:bg-white/[0.05]"
               }`}
@@ -115,20 +116,22 @@ export default function Navbar({
         {/* Right Side: Status & CTA */}
         <div className="flex items-center gap-3">
           {/* Vision OCR Ready Pill */}
-          <div
-            className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-violet-500/10 border border-violet-500/25 text-[11px] text-violet-300 font-medium"
-            title="Multimodal Vision OCR Ready (OpenAI gpt-4o-mini / Gemini)"
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-pulse" />
-            <span>Vision OCR Ready</span>
-          </div>
+          {backendStatus === "online" && ocrReady && (
+            <div
+              className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-violet-500/10 border border-violet-500/25 text-[11px] text-violet-300 font-medium"
+              title={`OCR & AI Engine: ${aiEngine || "Ready"}`}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-pulse" />
+              <span>Vision OCR Ready</span>
+            </div>
+          )}
 
           {/* Subtle Live System Status Indicator */}
           <div
             className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.06] text-[11px] text-slate-300 cursor-default"
             title={
               backendStatus === "online"
-                ? "FastAPI & Sentence-Transformers Engines Connected"
+                ? `Connected • ${aiEngine || "FastAPI & Sentence-Transformers"}`
                 : backendStatus === "checking"
                 ? "Checking server connectivity..."
                 : "Backend API offline"

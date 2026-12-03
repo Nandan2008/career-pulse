@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react"
+import { useState, useEffect } from "react"
 import { FileText, Cpu, Brain, CheckCircle2, Loader2, Sparkles, ShieldCheck } from "lucide-react"
 
 const PIPELINE_STAGES = [
@@ -47,7 +47,6 @@ export default function LoadingSteps() {
         {PIPELINE_STAGES.map((stage) => {
           const isDone = activeStage > stage.id
           const isCurrent = activeStage === stage.id
-          const isUpcoming = activeStage < stage.id
 
           return (
             <div

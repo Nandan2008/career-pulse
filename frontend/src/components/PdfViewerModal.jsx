@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react"
+import { useEffect, useRef } from "react"
 import { Download, ExternalLink, Printer, X, FileText, CheckCircle2 } from "lucide-react"
 
 export default function PdfViewerModal({

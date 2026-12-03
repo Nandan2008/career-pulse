@@ -1,4 +1,5 @@
 from fastapi import FastAPI, File, UploadFile, Form, HTTPException, status, Body
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 import shutil
@@ -15,10 +16,18 @@ from typing import List, Optional
 
 app = FastAPI(title="CareerPulse AI - Resume Screener & Job Matching API")
 
+_raw_origins = os.getenv("CORS_ORIGINS", "").strip()
+if _raw_origins:
+    _allowed_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+    _allow_credentials = True
+else:
+    _allowed_origins = ["*"]
+    _allow_credentials = False
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_allowed_origins,
+    allow_credentials=_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["Content-Disposition"],
@@ -26,6 +35,7 @@ app.add_middleware(
 
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB limit
 MAX_ALLOWED_PAGES = 20  # 20-page limit
+MAX_BATCH_FILES = 30  # 30-resume batch cap
 
 @app.get("/")
 def home():
@@ -298,12 +308,12 @@ async def analyze(
                 }
             )
 
-        # 3. Parse Document (PDF or DOCX)
+        # 3. Parse Document (PDF or DOCX) in worker thread
         is_docx = tmp_path.lower().endswith(".docx")
         if is_docx:
-            parsed = parse_docx_resume(tmp_path)
+            parsed = await run_in_threadpool(parse_docx_resume, tmp_path)
         else:
-            parsed = parse_resume(tmp_path)
+            parsed = await run_in_threadpool(parse_resume, tmp_path)
 
         # Handle Scanned or Empty Document (only if parse_status is unreadable, meaning not rescued by OCR)
         if parsed.get("parse_status") == "unreadable":
@@ -330,31 +340,34 @@ async def analyze(
 
         # 4. Document Integrity & Hidden Content Analysis (FEATURE: Document Integrity)
         try:
-            doc_integrity = evaluate_document_integrity(tmp_path)
+            doc_integrity = await run_in_threadpool(evaluate_document_integrity, tmp_path)
         except Exception as e:
             doc_integrity = {
                 "status": "normal",
                 "status_label": "Verification Unavailable",
                 "classification": "NORMAL",
                 "score": 100,
+                "integrity_score": 100,
+                "confidence": 0.5,
                 "findings": [],
                 "deductions": [],
-                "checks": {"hidden_text": {"status": "pass"}},
+                "score_deductions": [],
+                "checks": {"hidden_text": {"status": "pass", "count": 0}},
                 "note": f"Document integrity check completed with safe fallback: {str(e)}"
             }
 
-        # 5. Extract Skills: Local Regex + Gemini LLM Extraction Pass
-        local_resume_skills = extract_skills(resume_text)
-        local_job_skills = extract_skills(cleaned_jd)
+        # 5. Extract Skills: Local Regex + LLM Extraction Pass
+        local_resume_skills = await run_in_threadpool(extract_skills, resume_text)
+        local_job_skills = await run_in_threadpool(extract_skills, cleaned_jd)
 
-        llm_result = extract_skills_with_gemini(resume_text, cleaned_jd)
-        
+        llm_result = await run_in_threadpool(extract_skills_with_gemini, resume_text, cleaned_jd)
+
         if llm_result.get("success"):
             combined_resume_skills = sorted(list(set(local_resume_skills + llm_result.get("candidate_skills", []))))
             combined_job_skills = sorted(list(set(local_job_skills + llm_result.get("job_required_skills", []))))
             seniority_candidate = llm_result.get("candidate_seniority", "Not specified")
             seniority_job = llm_result.get("job_seniority", "Not specified")
-            extraction_mode = "Hybrid (spaCy NLP + Gemini 1.5 Flash)"
+            extraction_mode = f"Hybrid (spaCy NLP + {llm_result.get('provider', 'AI LLM')})"
         else:
             combined_resume_skills = local_resume_skills
             combined_job_skills = local_job_skills
@@ -363,7 +376,8 @@ async def analyze(
             extraction_mode = "Local NLP Word-Boundary Engine"
 
         # 6. Full Resume Analysis with Advanced ATS Metrics
-        resume_analysis = analyze_resume(
+        resume_analysis = await run_in_threadpool(
+            analyze_resume,
             resume_text,
             page_count=parsed["page_count"],
             total_images=parsed["total_images"],
@@ -374,7 +388,8 @@ async def analyze(
         )
 
         # 7. Dual Match Scoring with Embeddings, Lemmatization, and Heatmap
-        match_result = match_resume_to_job(
+        match_result = await run_in_threadpool(
+            match_resume_to_job,
             resume_text,
             cleaned_jd,
             combined_resume_skills,
@@ -383,7 +398,8 @@ async def analyze(
 
         # 8. AI Career Coach Advice
         ats_score = resume_analysis["ats_compatibility"]["score"]
-        advice = get_career_advice(
+        advice = await run_in_threadpool(
+            get_career_advice,
             resume_skills=combined_resume_skills,
             missing_skills=match_result["missing_skills"],
             matching_skills=match_result["matching_skills"],
@@ -478,7 +494,17 @@ async def analyze_batch(
             content={"success": False, "error": "No resume files uploaded."}
         )
 
-    job_skills = extract_skills(cleaned_jd)
+    if len(resumes) > MAX_BATCH_FILES:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "success": False,
+                "error_code": "BATCH_LIMIT_EXCEEDED",
+                "error": f"Batch size ({len(resumes)}) exceeds the maximum limit of {MAX_BATCH_FILES} resumes per request."
+            }
+        )
+
+    job_skills = await run_in_threadpool(extract_skills, cleaned_jd)
     results = []
 
     for resume_file in resumes:
@@ -487,11 +513,11 @@ async def analyze_batch(
         try:
             tmp_path = await save_and_validate_file(resume_file)
             is_docx = tmp_path.lower().endswith(".docx")
-            
+
             if is_docx:
-                parsed = parse_docx_resume(tmp_path)
+                parsed = await run_in_threadpool(parse_docx_resume, tmp_path)
             else:
-                parsed = parse_resume(tmp_path)
+                parsed = await run_in_threadpool(parse_resume, tmp_path)
 
             if parsed.get("parse_status") == "unreadable":
                 results.append({
@@ -508,13 +534,14 @@ async def analyze_batch(
 
             # Evaluate integrity
             try:
-                doc_integrity = evaluate_document_integrity(tmp_path)
+                doc_integrity = await run_in_threadpool(evaluate_document_integrity, tmp_path)
             except Exception:
-                doc_integrity = {"status": "normal", "score": 100}
+                doc_integrity = {"status": "normal", "score": 100, "integrity_score": 100}
 
             resume_text = parsed["cleaned_text"]
-            r_skills = extract_skills(resume_text)
-            r_analysis = analyze_resume(
+            r_skills = await run_in_threadpool(extract_skills, resume_text)
+            r_analysis = await run_in_threadpool(
+                analyze_resume,
                 resume_text,
                 page_count=parsed["page_count"],
                 total_images=parsed["total_images"],
@@ -523,7 +550,7 @@ async def analyze_batch(
                 non_standard_fonts=parsed.get("non_standard_fonts", []),
                 custom_skills=r_skills
             )
-            match_res = match_resume_to_job(resume_text, cleaned_jd, r_skills, job_skills)
+            match_res = await run_in_threadpool(match_resume_to_job, resume_text, cleaned_jd, r_skills, job_skills)
 
             results.append({
                 "filename": filename,
@@ -595,7 +622,12 @@ async def export_pdf(payload: dict = Body(...)):
         job_title = payload.get("job_title", "Target Position")
         candidate_name = payload.get("candidate_name", "Candidate")
 
-        pdf_bytes = generate_pdf_report(analysis_data, candidate_name=candidate_name, job_title=job_title)
+        pdf_bytes = await run_in_threadpool(
+            generate_pdf_report,
+            analysis_data,
+            candidate_name=candidate_name,
+            job_title=job_title
+        )
 
         safe_title = re.sub(r'[^a-zA-Z0-9_-]', '_', job_title).strip('_') or "Evaluation"
         return Response(
@@ -615,7 +647,7 @@ async def export_pdf(payload: dict = Body(...)):
 @app.get("/skill-resources/{skill}")
 async def skill_resources(skill: str):
     from gemini_advisor import get_skill_resources
-    return get_skill_resources(skill)
+    return await run_in_threadpool(get_skill_resources, skill)
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))

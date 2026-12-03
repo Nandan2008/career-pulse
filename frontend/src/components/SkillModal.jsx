@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react"
+import { useState, useEffect } from "react"
 import { X, BookOpen, Loader2, Sparkles } from "lucide-react"
 import axios from "axios"
 
@@ -23,7 +23,7 @@ export default function SkillModal({ skill, onClose, apiBaseUrl }) {
             setResources(res.data?.resources || "No specific learning modules found for this skill.")
           }
         }
-      } catch (err) {
+      } catch {
         if (isMounted) {
           setError("Unable to connect to AI advisor. Showing general recommendation.")
           setResources(`1. Official Documentation\n- https://devdocs.io/${encodeURIComponent(skill.toLowerCase())}\n- Complete reference and quickstart guide.\n\n2. FreeCodeCamp & YouTube Tutorials\n- Search "${skill} crash course" for comprehensive video training.`)
@@ -84,6 +84,12 @@ export default function SkillModal({ skill, onClose, apiBaseUrl }) {
                   Adding <strong className="text-white capitalize">{skill}</strong> to your profile or project portfolio directly addresses this role requirement.
                 </p>
               </div>
+
+              {error && (
+                <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-300">
+                  {error}
+                </div>
+              )}
 
               <div className="rounded-xl bg-black/40 p-4 border border-white/[0.04] font-mono text-xs text-slate-300 whitespace-pre-line leading-relaxed">
                 {resources}

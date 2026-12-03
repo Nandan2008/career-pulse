@@ -253,15 +253,52 @@ def test_docx_hidden_text_integrity_api():
     assert any(f["type"] == "hidden_text" for f in data["document_integrity"]["findings"])
     print(f"[OK] Hidden text flagged with status: {data['document_integrity']['status']} and score: {data['document_integrity']['integrity_score']}")
 
+def test_doc_rejected():
+    fake_doc = io.BytesIO(b"Legacy binary doc")
+    response = client.post(
+        "/analyze",
+        files={"resume": ("legacy.doc", fake_doc, "application/msword")},
+        data={"job_description": "Looking for a Senior Python Developer with FastAPI, Docker, and PostgreSQL experience."}
+    )
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "INVALID_FILE_TYPE"
+    print("[OK] Legacy .doc upload rejected with 400 INVALID_FILE_TYPE")
+
+def test_sample_demo_and_skill_resources():
+    demo_res = client.get("/sample-demo?demo_type=ai")
+    assert demo_res.status_code == 200
+    demo_data = demo_res.json()
+    assert demo_data["success"] is True
+    assert demo_data["filename"].endswith(".pdf")
+
+    skill_res = client.get("/skill-resources/python")
+    assert skill_res.status_code == 200
+    assert skill_res.json()["success"] is True
+    print("[OK] /sample-demo and /skill-resources/{skill} endpoints passed")
+
+def test_batch_limit_exceeded():
+    jd = "Seeking a Senior Backend Engineer with Python, FastAPI, Docker, PostgreSQL, AWS, and Kubernetes microservices experience to build scalable APIs."
+    files = [
+        ("resumes", (f"r_{i}.pdf", io.BytesIO(b"%PDF-1.4"), "application/pdf"))
+        for i in range(31)
+    ]
+    response = client.post("/analyze-batch", files=files, data={"job_description": jd})
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "BATCH_LIMIT_EXCEEDED"
+    print("[OK] Batch >30 files rejected with 400 BATCH_LIMIT_EXCEEDED")
+
 if __name__ == "__main__":
     test_health()
     test_non_pdf_upload()
+    test_doc_rejected()
     test_short_job_description()
     test_scanned_pdf_detection()
     test_page_limit_rejection()
     test_valid_match_analysis()
     test_batch_ranking()
+    test_batch_limit_exceeded()
     test_pdf_export_endpoint()
     test_valid_docx_match_analysis()
     test_docx_hidden_text_integrity_api()
+    test_sample_demo_and_skill_resources()
     print("\n[SUCCESS] ALL FASTAPI ENDPOINT INTEGRATION TESTS PASSED!")

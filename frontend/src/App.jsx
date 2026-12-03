@@ -1,6 +1,15 @@
-import React, { useState } from "react"
+import { useState } from "react"
 import axios from "axios"
 import { useDropzone } from "react-dropzone"
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+  Cell
+} from "recharts"
 import {
   FileText,
   Briefcase,
@@ -28,9 +37,6 @@ import {
   ChevronUp,
   Download,
   Users,
-  UserCheck,
-  LayoutGrid,
-  ListOrdered,
   ShieldAlert,
   FileSearch,
   Search,
@@ -89,8 +95,7 @@ export default function App() {
   const { getRootProps: getSingleRootProps, getInputProps: getSingleInputProps, isDragActive: isSingleDragActive } = useDropzone({
     accept: {
       "application/pdf": [".pdf"],
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
-      "application/msword": [".doc"]
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"]
     },
     maxFiles: 1,
     onDrop: (files) => {
@@ -107,20 +112,23 @@ export default function App() {
   const { getRootProps: getBatchRootProps, getInputProps: getBatchInputProps, isDragActive: isBatchDragActive } = useDropzone({
     accept: {
       "application/pdf": [".pdf"],
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
-      "application/msword": [".doc"]
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"]
     },
     multiple: true,
     onDrop: (acceptedFiles) => {
       if (acceptedFiles && acceptedFiles.length > 0) {
+        const fileKey = (f) => `${f.name}-${f.size}-${f.lastModified}`
+        let addedCount = 0
         setBatchFiles((prev) => {
-          const names = new Set(prev.map((f) => f.name))
-          const newOnes = acceptedFiles.filter((f) => !names.has(f.name))
-          return [...prev, ...newOnes]
+          const existingKeys = new Set(prev.map(fileKey))
+          const newOnes = acceptedFiles.filter((f) => !existingKeys.has(fileKey(f)))
+          const merged = [...prev, ...newOnes].slice(0, 30)
+          addedCount = merged.length - prev.length
+          return merged
         })
         setError("")
         setScannedWarning(null)
-        showToast(`Added ${acceptedFiles.length} resume(s)`)
+        showToast(addedCount > 0 ? `Added ${addedCount} resume(s)` : "Maximum 30 resumes or duplicates skipped")
       }
     }
   })
@@ -380,11 +388,15 @@ Missing Skills (${result.match_result?.missing_skills?.length}): ${result.match_
 
 
   // Toggle candidate in batch comparison
+  const getCandidateKey = (cand) => `${cand.rank ?? ""}-${cand.filename}`
+
   const toggleCandidateCompare = (cand) => {
+    if (cand.status === "error") return
+    const key = getCandidateKey(cand)
     setCompareList((prev) => {
-      const exists = prev.some((c) => c.filename === cand.filename)
+      const exists = prev.some((c) => getCandidateKey(c) === key)
       if (exists) {
-        return prev.filter((c) => c.filename !== cand.filename)
+        return prev.filter((c) => getCandidateKey(c) !== key)
       } else {
         if (prev.length >= 2) {
           return [prev[1], cand]
@@ -448,7 +460,6 @@ Missing Skills (${result.match_result?.missing_skills?.length}): ${result.match_
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         hasResult={!!result}
-        hasBatchResult={!!batchResults}
       />      {/* Dynamic Ambient Aurora Lighting & Mesh */}
       <div className="fixed inset-0 pointer-events-none -z-10 overflow-hidden bg-grid-mesh">
         <div className="absolute -top-32 left-1/4 w-[650px] h-[650px] aurora-glow-1 rounded-full blur-[140px] opacity-75 animate-pulse" style={{ animationDuration: '8s' }} />
@@ -690,7 +701,7 @@ Missing Skills (${result.match_result?.missing_skills?.length}): ${result.match_
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation()
-                                setBatchFiles((prev) => prev.filter((_, i) => i !== idx))
+                                removeBatchFile(idx)
                               }}
                               className="text-slate-500 hover:text-rose-400 p-1 cursor-pointer"
                             >
@@ -971,11 +982,13 @@ Missing Skills (${result.match_result?.missing_skills?.length}): ${result.match_
                 <tbody className="divide-y divide-white/[0.05]">
                   {filteredRankings.map((c, idx) => {
                     const isTop = idx === 0 && batchSortBy === "rank"
-                    const isSelected = compareList.some((sel) => sel.filename === c.filename)
+                    const candKey = getCandidateKey(c)
+                    const isSelected = compareList.some((sel) => getCandidateKey(sel) === candKey)
+                    const isErrored = c.status === "error"
 
                     return (
                       <tr
-                        key={idx}
+                        key={candKey}
                         className={`hover:bg-white/[0.03] transition-colors ${
                           isSelected ? "bg-indigo-500/[0.08]" : isTop ? "bg-amber-500/[0.03]" : ""
                         }`}
@@ -985,9 +998,10 @@ Missing Skills (${result.match_result?.missing_skills?.length}): ${result.match_
                           <input
                             type="checkbox"
                             checked={isSelected}
+                            disabled={isErrored}
                             onChange={() => toggleCandidateCompare(c)}
-                            className="rounded border-slate-700 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                            title="Select candidate for side-by-side comparison"
+                            className="rounded border-slate-700 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            title={isErrored ? "Unreadable resume cannot be compared" : "Select candidate for side-by-side comparison"}
                           />
                         </td>
 
@@ -1540,6 +1554,101 @@ Missing Skills (${result.match_result?.missing_skills?.length}): ${result.match_
                     </div>
                   </div>
                 )}
+
+                {/* Keyword Match Heatmap */}
+                {result.match_result?.keyword_heatmap?.length > 0 && (
+                  <div className="p-6 rounded-2xl glass-panel space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-7 h-7 rounded-lg bg-cyan-500/15 text-cyan-400 flex items-center justify-center">
+                          <TrendingUp size={15} />
+                        </div>
+                        <div>
+                          <h3 className="font-bold text-white text-sm">
+                            Keyword Match Heatmap ({result.match_result.keyword_heatmap.length})
+                          </h3>
+                          <p className="text-[11px] text-slate-400">
+                            Top skills and shared context terms driving your TF-IDF &amp; match score
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
+                          Skill Match
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-sm bg-cyan-400" />
+                          Context Keyword
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="h-56 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={result.match_result.keyword_heatmap.slice(0, 10).map((item) => ({
+                            ...item,
+                            weightPct: Math.round((item.importance || 0) * 100)
+                          }))}
+                          layout="vertical"
+                          margin={{ top: 4, right: 20, left: 10, bottom: 4 }}
+                        >
+                          <XAxis type="number" domain={[0, 100]} hide />
+                          <YAxis
+                            type="category"
+                            dataKey="term"
+                            width={110}
+                            tick={{ fill: "#cbd5e1", fontSize: 11 }}
+                            axisLine={false}
+                            tickLine={false}
+                          />
+                          <Tooltip
+                            cursor={{ fill: "rgba(255,255,255,0.03)" }}
+                            contentStyle={{
+                              backgroundColor: "#0f172a",
+                              border: "1px solid rgba(255,255,255,0.1)",
+                              borderRadius: "10px",
+                              fontSize: "12px",
+                              color: "#f8fafc"
+                            }}
+                            formatter={(val, _name, props) => [
+                              `${val}% weight (${props.payload.occurrences}x in resume)`,
+                              props.payload.label
+                            ]}
+                          />
+                          <Bar dataKey="weightPct" radius={[0, 6, 6, 0]} barSize={14}>
+                            {result.match_result.keyword_heatmap.slice(0, 10).map((entry, idx) => (
+                              <Cell
+                                key={`${entry.term}-${idx}`}
+                                fill={entry.type === "skill" ? "#34d399" : "#22d3ee"}
+                              />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 pt-2 border-t border-white/[0.06]">
+                      {result.match_result.keyword_heatmap.map((item) => (
+                        <span
+                          key={item.term}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border ${
+                            item.type === "skill"
+                              ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/25"
+                              : "bg-cyan-500/10 text-cyan-300 border-cyan-500/25"
+                          }`}
+                          title={item.label}
+                        >
+                          <span className="capitalize">{item.term}</span>
+                          <span className="text-[10px] font-mono opacity-75">
+                            {item.occurrences}x
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1740,7 +1849,11 @@ Missing Skills (${result.match_result?.missing_skills?.length}): ${result.match_
                             Confidence
                           </span>
                           <span className="text-2xl font-extrabold text-emerald-400">
-                            {Math.round((result.document_integrity.confidence || 0.9) * 100)}%
+                            {Math.round(
+                              (result.document_integrity.confidence ??
+                                result.document_integrity.checks?.visual_parser_match?.confidence ??
+                                0.9) * 100
+                            )}%
                           </span>
                         </div>
                       </div>
@@ -1803,14 +1916,34 @@ Missing Skills (${result.match_result?.missing_skills?.length}): ${result.match_
                       </div>
 
                       {/* Check 4: Microscopic / Low-Contrast */}
-                      <div className="p-4 rounded-xl glass-card border border-white/[0.06] flex flex-col justify-between">
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-xs font-semibold text-slate-300">Text Legibility</span>
-                          <CheckCircle2 size={15} className="text-emerald-400" />
-                        </div>
-                        <span className="text-sm font-bold text-white">Standard visibility</span>
-                        <p className="text-[11px] text-slate-400 mt-1">Font size (&gt;2pt) & background contrast</p>
-                      </div>
+                      {(() => {
+                        const legibilityCheck = result.document_integrity.checks?.text_legibility
+                        const legibilityFindingsCount =
+                          legibilityCheck?.count ??
+                          (result.document_integrity.findings || []).filter(
+                            (f) => f.type === "microscopic_text" || f.type === "inconspicuous_color"
+                          ).length
+                        const isLegibilityWarn =
+                          legibilityCheck?.status === "warning" || legibilityFindingsCount > 0
+                        return (
+                          <div className="p-4 rounded-xl glass-card border border-white/[0.06] flex flex-col justify-between">
+                            <div className="flex items-center justify-between mb-2">
+                              <span className="text-xs font-semibold text-slate-300">Text Legibility</span>
+                              {isLegibilityWarn ? (
+                                <AlertTriangle size={15} className="text-amber-400" />
+                              ) : (
+                                <CheckCircle2 size={15} className="text-emerald-400" />
+                              )}
+                            </div>
+                            <span className="text-sm font-bold text-white">
+                              {isLegibilityWarn
+                                ? `${legibilityFindingsCount} legibility issue(s)`
+                                : "Standard visibility"}
+                            </span>
+                            <p className="text-[11px] text-slate-400 mt-1">Font size (&gt;2pt) &amp; background contrast</p>
+                          </div>
+                        )
+                      })()}
                     </div>
 
                     {/* Contributing Factors & Deductions */}
@@ -2165,7 +2298,7 @@ Missing Skills (${result.match_result?.missing_skills?.length}): ${result.match_
 
       {/* Modern SaaS Footer */}
       <footer className="mt-16 border-t border-white/[0.06] bg-[#070a11] py-6 text-center text-xs text-slate-500">
-        <p>CareerPulse AI • Sentence-Transformers Semantic Embeddings + TF-IDF + spaCy NLP + Google Gemini 1.5 Flash + Document Integrity Engine</p>
+        <p>CareerPulse AI • Sentence-Transformers Semantic Embeddings + TF-IDF + spaCy NLP + Multi-Provider AI Advisor + Document Integrity Engine</p>
       </footer>
     </div>
   )

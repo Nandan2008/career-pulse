@@ -6,6 +6,7 @@ except ImportError:
     import fitz
 from pdf_parser import parse_resume, render_pdf_pages_to_images, clean_text
 import ai_advisor
+import open_ocr
 
 def test_page_rendering():
     print("Running test_page_rendering...")
@@ -39,11 +40,17 @@ def test_scanned_pdf_without_ocr():
     tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
     tmp_path = tmp.name
     tmp.close()
-    
+
+    original_easyocr_avail = open_ocr.is_easyocr_available
+    original_is_ai_avail = ai_advisor.is_ai_available
+
     try:
         doc.save(tmp_path)
         doc.close()
-        
+
+        open_ocr.is_easyocr_available = lambda: False
+        ai_advisor.is_ai_available = lambda: False
+
         parsed = parse_resume(tmp_path)
         assert parsed["parse_status"] == "unreadable"
         assert parsed["is_scanned"] is True
@@ -52,6 +59,8 @@ def test_scanned_pdf_without_ocr():
         assert "OPENAI_API_KEY" in parsed["scanned_reason"]
         print("  [PASS] Unreadable scanned PDF properly detected with clear configuration guidance.")
     finally:
+        open_ocr.is_easyocr_available = original_easyocr_avail
+        ai_advisor.is_ai_available = original_is_ai_avail
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
 
@@ -66,6 +75,7 @@ def test_scanned_pdf_with_ocr_recovery():
     tmp.close()
     
     # Save original functions
+    original_easyocr_avail = open_ocr.is_easyocr_available
     original_is_ai_available = ai_advisor.is_ai_available
     original_perform_vision_ocr = ai_advisor.perform_vision_ocr
     
@@ -83,7 +93,8 @@ def test_scanned_pdf_with_ocr_recovery():
         doc.save(tmp_path)
         doc.close()
         
-        # Mock AI Vision OCR return
+        # Isolate AI Vision OCR fallback from local EasyOCR
+        open_ocr.is_easyocr_available = lambda: False
         ai_advisor.is_ai_available = lambda: True
         ai_advisor.perform_vision_ocr = lambda imgs: {
             "success": True,
@@ -105,6 +116,7 @@ def test_scanned_pdf_with_ocr_recovery():
         print("  [PASS] Scanned resume successfully transcribed and recovered by Vision OCR with technical tokens preserved.")
     finally:
         # Restore originals
+        open_ocr.is_easyocr_available = original_easyocr_avail
         ai_advisor.is_ai_available = original_is_ai_available
         ai_advisor.perform_vision_ocr = original_perform_vision_ocr
         if os.path.exists(tmp_path):

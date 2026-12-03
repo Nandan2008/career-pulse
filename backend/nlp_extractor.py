@@ -6,9 +6,12 @@ from collections import OrderedDict
 try:
     nlp = spacy.load("en_core_web_sm")
 except Exception:
-    import spacy.cli
-    spacy.cli.download("en_core_web_sm")
-    nlp = spacy.load("en_core_web_sm")
+    try:
+        import spacy.cli
+        spacy.cli.download("en_core_web_sm")
+        nlp = spacy.load("en_core_web_sm")
+    except Exception:
+        nlp = spacy.blank("en")
 
 # Canonical Aliases Map: maps variants to a standardized canonical skill name
 SKILL_ALIASES = {
@@ -143,9 +146,9 @@ def build_skill_pattern(skill: str) -> re.Pattern:
     elif skill_lower in ("ci/cd", "ci-cd"):
         return re.compile(r'\bci[\/\-]cd\b', re.IGNORECASE)
     elif skill_lower in ("next.js", "nextjs"):
-        return re.compile(r'\bnext(?:\.js|js)?\b', re.IGNORECASE)
+        return re.compile(r'\bnext(?:\.js|js)\b', re.IGNORECASE)
     elif skill_lower in ("nodejs", "node.js"):
-        return re.compile(r'\bnode(?:\.js|js)?\b', re.IGNORECASE)
+        return re.compile(r'\bnode(?:\.js|js)\b', re.IGNORECASE)
     elif skill_lower in ("react", "react.js", "reactjs"):
         return re.compile(r'\breact(?:\.js|js)?\b', re.IGNORECASE)
     elif skill_lower in ("vue", "vue.js", "vuejs"):

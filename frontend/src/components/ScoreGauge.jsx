@@ -1,7 +1,10 @@
-import React from "react"
+import { useId } from "react"
 import { Trophy, Award, AlertTriangle, XCircle, ShieldCheck, Cpu, Zap, Brain, Sparkles } from "lucide-react"
 
 export default function ScoreGauge({ score, verdict, tfidfScore, semanticScore, atsScore, coverageRatio }) {
+  const uid = useId().replace(/:/g, "")
+  const gradId = `scoreGaugeGrad-${uid}`
+  const glowId = `gaugeGlow-${uid}`
   const normalizedScore = Math.min(100, Math.max(0, Math.round(score || 0)))
   
   const radius = 72
@@ -9,12 +12,12 @@ export default function ScoreGauge({ score, verdict, tfidfScore, semanticScore, 
   const circumference = 2 * Math.PI * radius
   const strokeDashoffset = circumference - (normalizedScore / 100) * circumference
 
-  let gradStart = "#10b981"
-  let gradEnd = "#06b6d4"
-  let glowColor = "rgba(16, 185, 129, 0.4)"
-  let badgeColor = "bg-emerald-500/15 text-emerald-300 border-emerald-500/30 shadow-emerald-500/10"
-  let VerdictIcon = Trophy
-  let matchTier = "Strong Candidate Fit"
+  let gradStart
+  let gradEnd
+  let glowColor
+  let badgeColor
+  let VerdictIcon
+  let matchTier
 
   if (verdict === "Not enough information to score this pair") {
     gradStart = "#f59e0b"
@@ -59,11 +62,11 @@ export default function ScoreGauge({ score, verdict, tfidfScore, semanticScore, 
       <div className="relative w-48 h-48 flex items-center justify-center">
         <svg className="w-full h-full -rotate-90 transform" viewBox="0 0 170 170">
           <defs>
-            <linearGradient id="scoreGaugeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
               <stop offset="0%" stopColor={gradStart} />
               <stop offset="100%" stopColor={gradEnd} />
             </linearGradient>
-            <filter id="gaugeGlow" x="-20%" y="-20%" width="140%" height="140%">
+            <filter id={glowId} x="-20%" y="-20%" width="140%" height="140%">
               <feDropShadow dx="0" dy="0" stdDeviation="4" floodColor={glowColor} />
             </filter>
           </defs>
@@ -84,12 +87,12 @@ export default function ScoreGauge({ score, verdict, tfidfScore, semanticScore, 
             cy="85"
             r={radius}
             fill="transparent"
-            stroke="url(#scoreGaugeGrad)"
+            stroke={`url(#${gradId})`}
             strokeWidth={strokeWidth}
             strokeDasharray={circumference}
             strokeDashoffset={strokeDashoffset}
             strokeLinecap="round"
-            filter="url(#gaugeGlow)"
+            filter={`url(#${glowId})`}
             className="transition-all duration-1000 ease-out"
           />
         </svg>

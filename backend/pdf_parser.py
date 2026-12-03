@@ -150,15 +150,17 @@ def clean_text(text: str) -> str:
     text = text.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
     text = text.replace("–", "-").replace("—", "-")
 
-    # Normalize multiple tabs/spaces
+    # Normalize horizontal spaces/tabs per line while preserving line breaks
     text = re.sub(r'[ \t]+', ' ', text)
 
     # Filter out non-printable/control characters while explicitly preserving:
     # alphanumeric (\w), whitespace (\s), and . , @ + - / # ( ) : ; % & *
     text = re.sub(r'[^\w\s\.\,\@\+\-\/\#\(\)\:\;\%\&\*]', ' ', text)
-    
-    # Normalize multiple whitespace characters
-    text = re.sub(r'\s+', ' ', text)
+
+    # Preserve single/double newlines for section boundaries, collapse excess spaces
+    text = re.sub(r' *\n *', '\n', text)
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    text = re.sub(r'[ \t]{2,}', ' ', text)
     return text.strip()
 
 def render_pdf_pages_to_images(pdf_path: str, max_pages: int = 10, dpi: int = 150) -> list:
